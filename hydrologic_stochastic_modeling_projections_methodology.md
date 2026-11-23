@@ -1,14 +1,20 @@
 # Hydrologic Time-Series Analysis, Depletions Accounting, and Stochastic Projection Methodology
 
 ## Overview
-This document outlines the complete mathematical framework and progressive modeling workflow for evaluating basin-level streamflow time series, accounting for out-of-state depletions, and generating 5-year stochastic projections across **Dry**, **Median**, and **Wet** hydrologic regimes. 
+This document outlines the complete mathematical framework and progressive modeling workflow for evaluating basin-level streamflow time series, accounting for out-of-state depletions, and generating 10-year stochastic projections across **Dry**, **Median**, and **Wet** hydrologic regimes.
+
+The script currently generates synthetic historical flows through 2025; it does **not** read `Water Budget.xlsx`. Its default projections therefore cover 2026–2035 and are illustrative, not forecasts calibrated to the workbook. To use real data, replace the synthetic input with chronologically ordered annual natural flows in the `Year` and `Natural_Flow_TAF` columns, in thousand acre-feet (TAF).
+
+Run `python basin_hydrology_model.py` to generate `ten_year_projection_summary.csv`, `fig3_pre_vs_post_depletions_10yr.png`, and an updated ten-year `out_of_state_depletions_table.csv`. The existing five-year summary and figure are not updated by the ten-year run. A fixed seed makes a run reproducible, but the first five years of a ten-year simulation need not match a separately generated five-year simulation because the random draws are arranged differently.
+
+These are scenario projections, not guaranteed predictions: the model assumes the historical log-normal AR(1) parameters remain stationary, does not extrapolate the fitted OLS trend, and extends the illustrative linear depletion schedule and regime adjustments through year ten. Parameter uncertainty, climate change, and changes to actual water rights or demand are not modeled.
 
 The methodology follows a sequential diagnostic approach:
 1. **Deterministic Trend & Persistence Analysis:** Evaluating non-stationarity via Ordinary Least Squares (OLS) linear regression and quantifying short-term memory via lag-1 autocorrelation.
 2. **Distributional Fitting & Skewness Evaluation:** Comparing Gaussian (Normal) and Log-Normal probability density functions to capture positive skewness and enforce non-negativity in flow volumes.
 3. **Basin-Level Parameter Calibration:** Estimating historical statistical moments in both real and log-transformed spaces.
 4. **Out-of-State Depletions Accounting:** Constructing water-balance mass conservation tables to transition from natural (pre-depletion) to impaired (post-depletion) flow regimes.
-5. **5-Year Stochastic Simulation:** Generating Monte Carlo ensembles using first-order autoregressive ($\text{AR}(1)$) models in log-space to project regime quantiles over a 5-year planning horizon.
+5. **10-Year Stochastic Simulation:** Generating Monte Carlo ensembles using first-order autoregressive ($\text{AR}(1)$) models in log-space to project regime quantiles over a 10-year planning horizon.
 
 ---
 
@@ -129,7 +135,7 @@ $$D_t^{\text{out}} = \sum_{j=1}^{M} d_{j,t}$$
 Here, $d_{j,t}$ denotes the depletion volume from out-of-state entity/sector $j$ in year $t$.
 
 ### 4.2 Depletion Accounting & Projection Schedules
-When projecting 5 years into the future ($h = 1, 2, \dots, 5$), out-of-state depletions may follow one of two operational representations in the accounting tables:
+When projecting 10 years into the future ($h = 1, 2, \dots, 10$), out-of-state depletions may follow one of two operational representations in the accounting tables:
 1. **Scheduled / Compact Demand ($D_{T+h}^{\text{out}}$):** Fixed or linearly ramping compact entitlements based on current water rights and interstate agreements.
 2. **Flow-Dependent Shortage Curtailment:** During extreme **Dry** hydrologic regimes where $Q_{T+h}^{\text{pre}}$ falls below compact delivery thresholds, depletions may be capped by physical supply availability or compact curtailment rules:
    $$D_{T+h}^{\text{out, eff}} = \min\left(D_{T+h}^{\text{sched}}, \; \eta \cdot Q_{T+h}^{\text{pre}}\right)$$
@@ -137,12 +143,14 @@ When projecting 5 years into the future ($h = 1, 2, \dots, 5$), out-of-state dep
 
 ---
 
-## Step 5: 5-Year Stochastic Projections & Regime Envelopes
+The implemented schedule uses illustrative linear increases in compact obligations, exports, and transit losses, with an 18% return credit. It applies 88%, 100%, or 108% of the resulting net depletion in dry, central, or wet conditions, respectively; the alternative diversion cap above is not implemented.
 
-To project streamflow 5 years beyond the final historical observation ($t = T$), we generate an ensemble of $S$ synthetic traces (e.g., $S = 10,000$ Monte Carlo realizations) for horizons $h = 1, 2, 3, 4, 5$.
+## Step 5: 10-Year Stochastic Projections & Regime Envelopes
+
+To project streamflow 10 years beyond the final historical observation ($t = T$), we generate an ensemble of $S$ synthetic traces (e.g., $S = 10,000$ Monte Carlo realizations) for horizons $h = 1, 2, \dots, 10$.
 
 ### 5.1 Log-Space $\text{AR}(1)$ Generating Process
-For each simulation trace $s \in \{1, \dots, S\}$ and forecast step $h \in \{1, \dots, 5\}$, the log-space flow $Y_{T+h}^{(s)}$ evolves according to a stationary first-order autoregressive process conditioned on the last observed water year $Y_T = \ln(Q_T^{\text{pre}})$:
+For each simulation trace $s \in \{1, \dots, S\}$ and forecast step $h \in \{1, \dots, 10\}$, the log-space flow $Y_{T+h}^{(s)}$ evolves according to a stationary first-order autoregressive process conditioned on the last observed water year $Y_T = \ln(Q_T^{\text{pre}})$:
 
 $$Y_{T+h}^{(s)} = \hat{\mu}_Y + \hat{\phi}_1 \left(Y_{T+h-1}^{(s)} - \hat{\mu}_Y\right) + \sigma_\varepsilon Z_{T+h}^{(s)}$$
 
@@ -162,7 +170,7 @@ Out-of-state depletions are then subtracted across every trace $s$ and forecast 
 $$Q_{T+h}^{\text{post},(s)} = \max\left(0, \; Q_{T+h}^{\text{pre},(s)} - D_{T+h}^{\text{out},(s)}\right)$$
 
 ### 5.3 Hydrologic Regime Quantile Definitions
-At each projection horizon $h \in \{1, \dots, 5\}$, empirical quantiles are extracted across the $S$ ensemble members for both the Pre-Depletion and Post-Depletion distributions to define the planning envelopes:
+At each projection horizon $h \in \{1, \dots, 10\}$, empirical quantiles are extracted across the $S$ ensemble members for both the Pre-Depletion and Post-Depletion distributions to define the planning envelopes:
 
 | Hydrologic Regime | Quantile ($p$) | Mathematical Definition | Operational Interpretation |
 | :--- | :---: | :--- | :--- |
@@ -187,5 +195,5 @@ At each projection horizon $h \in \{1, \dots, 5\}$, empirical quantiles are extr
        │
        ├──► Step 4: Out-of-State Depletions Accounting (Mass balance: Q_post = Q_pre - D_out)
        │
-       └──► Step 5: 5-Year Monte Carlo AR(1) Simulation (Pre- vs. Post-Depletion Dry/Median/Wet Envelopes)
+       └──► Step 5: 10-Year Monte Carlo AR(1) Simulation (Pre- vs. Post-Depletion Dry/Median/Wet Envelopes)
 ```

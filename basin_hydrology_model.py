@@ -4,7 +4,7 @@ Basin-Level Hydrologic Stochastic Modeling & Depletion Projection Pipeline
 This progressive modeling script demonstrates how to analyze historical basin water
 supply/flow time series, test trend assumptions, compare distributional fits,
 calibrate basin-level stochastic parameters, account for out-of-state depletions,
-and generate 5-year probabilistic projections (Dry, Median, Wet regimes).
+and generate 10-year probabilistic projections (Dry, Median, Wet regimes).
 
 Author: Hydrologic Modeling Pipeline
 Usage: Run directly in VS Code or terminal (`python basin_hydrology_model.py`).
@@ -318,9 +318,9 @@ def plot_distribution_comparison(df: pd.DataFrame, params: dict, save_path: str 
 # ==============================================================================
 # STEP 3: OUT-OF-STATE DEPLETIONS SCHEDULE & ACCOUNTING TABLES
 # ==============================================================================
-def build_out_of_state_depletions_table(start_proj_year: int = 2026, horizon_years: int = 5) -> pd.DataFrame:
+def build_out_of_state_depletions_table(start_proj_year: int = 2026, horizon_years: int = 10) -> pd.DataFrame:
     """
-    Constructs a structured 5-year out-of-state depletion schedule accounting for:
+    Constructs an out-of-state depletion schedule accounting for:
       1. Upstream Compact / Interstate Delivery Obligations (Fixed base + annual escalation)
       2. Out-of-State Transbasin Diversions (Municipal & Agricultural exports)
       3. Return Flow Credits (Fraction returning to mainstem before state line)
@@ -359,7 +359,7 @@ def build_out_of_state_depletions_table(start_proj_year: int = 2026, horizon_yea
         'Net_Depletion_Wet_TAF': net_depletion_wet
     })
 
-    print("Table 3A: 5-Year Out-of-State Depletion Components (TAF):")
+    print(f"Table 3A: {horizon_years}-Year Out-of-State Depletion Components (TAF):")
     print(depletion_df[['Year', 'Compact_Obligation_TAF', 'Transbasin_Exports_TAF',
                         'Transit_Loss_TAF', 'Return_Credit_TAF', 'Net_Depletion_Median_TAF']].to_string(index=False))
     print("-" * 80)
@@ -375,27 +375,34 @@ def build_out_of_state_depletions_table(start_proj_year: int = 2026, horizon_yea
 
 
 # ==============================================================================
-# STEP 4: 5-YEAR STOCHASTIC PROJECTION (PRE-DEPLETION VS. POST-DEPLETION)
+# STEP 4: STOCHASTIC PROJECTION (PRE-DEPLETION VS. POST-DEPLETION)
 # ==============================================================================
-def run_5yr_stochastic_projection(
+def run_stochastic_projection(
     df: pd.DataFrame,
     params: dict,
     depletion_df: pd.DataFrame,
     n_sims: int = 10000,
-    seed: int = 101
+    seed: int = 101,
+    save_path: str = "ten_year_projection_summary.csv"
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    Runs a 10,000-trial Monte Carlo simulation over a 5-year horizon using the calibrated
-    Log-Normal AR(1) basin model, initialized from the final observed historical year.
+    Runs a Monte Carlo simulation over the depletion schedule's horizon using the
+    calibrated Log-Normal AR(1) model, initialized from the final historical year.
     Computes Dry (10th-25th pct), Median (50th pct), and Wet (75th-90th pct) regimes
     both Pre-Depletion and Post-Depletion.
     """
     print("=" * 80)
-    print("STEP 4: 5-YEAR PROJECTIONS (PRE-DEPLETION VS. POST-DEPLETION REGIMES)")
+    horizon = len(depletion_df)
+    if horizon == 0:
+        raise ValueError("The depletion schedule must contain at least one projection year.")
+    expected_years = np.arange(df['Year'].iloc[-1] + 1, df['Year'].iloc[-1] + horizon + 1)
+    if not np.array_equal(depletion_df['Year'].values, expected_years):
+        raise ValueError("Depletion years must be consecutive and start after the last historical year.")
+
+    print(f"STEP 4: {horizon}-YEAR PROJECTIONS (PRE-DEPLETION VS. POST-DEPLETION REGIMES)")
     print("=" * 80)
 
     np.random.seed(seed)
-    horizon = len(depletion_df)
     proj_years = depletion_df['Year'].values
 
     mu_log = params['mu_log']
@@ -446,7 +453,7 @@ def run_5yr_stochastic_projection(
             'Wet_P90_TAF': np.round(np.percentile(sim_matrix, 90, axis=0), 2),
             'Mean_TAF': np.round(np.mean(sim_matrix, axis=0), 2)
         })
-        print(f"Table 4 ({label}): 5-Year Projected Flow Regimes (TAF):")
+        print(f"Table 4 ({label}): {horizon}-Year Projected Flow Regimes (TAF):")
         print(summary.to_string(index=False))
         print()
         return summary
@@ -456,21 +463,35 @@ def run_5yr_stochastic_projection(
 
     # Save combined comparison table
     combined_export = pre_summary.merge(post_summary, on='Year', suffixes=('_Pre', '_Post'))
-    combined_export.to_csv("five_year_projection_summary.csv", index=False)
-    print("[Saved Table] five_year_projection_summary.csv\n")
+    combined_export.to_csv(save_path, index=False)
+    print(f"[Saved Table] {save_path}\n")
 
     return pre_summary, post_summary
+
+
+def run_5yr_stochastic_projection(
+    df: pd.DataFrame,
+    params: dict,
+    depletion_df: pd.DataFrame,
+    n_sims: int = 10000,
+    seed: int = 101
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Run the original projection interface and save its five-year-named CSV."""
+    return run_stochastic_projection(
+        df, params, depletion_df, n_sims=n_sims, seed=seed,
+        save_path="five_year_projection_summary.csv"
+    )
 
 
 def plot_pre_and_post_depletion_projections(
     df: pd.DataFrame,
     pre_summary: pd.DataFrame,
     post_summary: pd.DataFrame,
-    save_path: str = "fig3_pre_vs_post_depletions_5yr.png"
+    save_path: str = "fig3_pre_vs_post_depletions_10yr.png"
 ):
     """
     Generates Figure 3: Two-panel comparison displaying historical flows followed by
-    5-year projected Dry (P10-P25), Median (P50), and Wet (P75-P90) regions for both
+    projected Dry (P10-P25), Median (P50), and Wet (P75-P90) regions for both
     Pre-Depletion and Post-Depletion scenarios.
     """
     # Show last 15 years of historical context for visual continuity
@@ -516,7 +537,7 @@ def plot_pre_and_post_depletion_projections(
         ax.plot(years_bridge, p50_b, color='#1b5e20', marker='s', markersize=4.5,
                 linewidth=2.4, label='Projected Median (P50)')
 
-        # Annotate terminal Year-5 values
+        # Annotate terminal projection values
         yr_end = proj_df['Year'].iloc[-1]
         ax.annotate(f"Wet P90: {proj_df['Wet_P90_TAF'].iloc[-1]:,.0f}",
                     xy=(yr_end, proj_df['Wet_P90_TAF'].iloc[-1]), xytext=(5, 2),
@@ -535,7 +556,7 @@ def plot_pre_and_post_depletion_projections(
         ax.legend(loc='upper left', fontsize=8.3, frameon=True)
 
     ax1.set_ylabel("Annual Basin Volume (TAF)", fontsize=11, fontweight='bold')
-    fig.suptitle("Step 4: 5-Year Hydrologic Projections — Pre-Depletion vs. Post-Depletion Regimes",
+    fig.suptitle(f"Step 4: {len(pre_summary)}-Year Hydrologic Projections — Pre-Depletion vs. Post-Depletion Regimes",
                  fontsize=13.5, fontweight='bold', y=1.02)
 
     plt.tight_layout()
@@ -560,14 +581,16 @@ def main():
     plot_distribution_comparison(df_basin, basin_params, save_path="fig2_normal_vs_lognormal.png")
 
     # 3. Build Out-of-State Depletions schedule and accounting tables
-    depletion_df = build_out_of_state_depletions_table(start_proj_year=2026, horizon_years=5)
+    depletion_df = build_out_of_state_depletions_table(
+        start_proj_year=int(df_basin['Year'].iloc[-1]) + 1, horizon_years=10
+    )
 
-    # 4. Run 5-year stochastic projections & plot Pre- vs. Post-Depletion regions
-    pre_proj, post_proj = run_5yr_stochastic_projection(
+    # 4. Run 10-year stochastic projections & plot Pre- vs. Post-Depletion regions
+    pre_proj, post_proj = run_stochastic_projection(
         df_basin, basin_params, depletion_df, n_sims=10000, seed=101
     )
     plot_pre_and_post_depletion_projections(
-        df_basin, pre_proj, post_proj, save_path="fig3_pre_vs_post_depletions_5yr.png"
+        df_basin, pre_proj, post_proj, save_path="fig3_pre_vs_post_depletions_10yr.png"
     )
 
     print("\nPipeline execution complete. All plots and CSV tables generated successfully.")
