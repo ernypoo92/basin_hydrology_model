@@ -4,11 +4,11 @@ Basin-Level Hydrologic Stochastic Modeling & Depletion Projection Pipeline
 This progressive modeling script demonstrates how to analyze historical basin water
 supply/flow time series, test trend assumptions, compare distributional fits,
 calibrate basin-level stochastic parameters, account for out-of-state depletions,
-and generate 10-year probabilistic projections (Dry, Median, Wet regimes).
+and generate probabilistic projections through 2050 (Dry, Median, Wet regimes).
 
 Author: Hydrologic Modeling Pipeline
 Usage: Run directly in VS Code or terminal (`python basin_hydrology_model.py`).
-Dependencies: numpy, pandas, scipy, matplotlib
+Dependencies: numpy, pandas, scipy, matplotlib, openpyxl (for Water Budget.xlsx)
 """
 
 import numpy as np
@@ -21,6 +21,11 @@ import matplotlib.ticker as ticker
 plt.style.use('seaborn-v0_8-whitegrid')
 plt.rcParams['figure.dpi'] = 120
 plt.rcParams['font.sans-serif'] = 'DejaVu Sans'
+
+# Utah water-budget accounting constants
+UTAH_COLORADO_COMPACT_CAP_TAF = 1369.0  # Utah's usable Upper Colorado River Compact apportionment (TAF/yr)
+COLORADO_SYSTEM_BASINS = ['Uintah', 'West Colorado River', 'Southeast Colorado River']
+BEAR_RIVER_OOS_STATES = ['Idaho', 'Wyoming']
 
 
 # ==============================================================================
@@ -55,6 +60,68 @@ def generate_synthetic_basin_data(start_year: int = 1975, end_year: int = 2025, 
         'Natural_Flow_TAF': np.round(natural_flow_taf, 2)
     })
     return df
+
+
+# ==============================================================================
+# STEP 0 (REAL DATA): LOAD STATEWIDE WATER BUDGET WORKBOOK
+# ==============================================================================
+def load_utah_water_budget_data(xlsx_path: str = "Water Budget.xlsx") -> tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Loads the statewide Water Budget workbook and returns:
+      1. df_basin: annual statewide natural supply ('Yeilds' sheet summed across all
+         subareas) as Year / Natural_Flow_TAF in thousand acre-feet (TAF).
+      2. oos_history: annual out-of-state supply reductions, composed of
+         - Bear River depletions occurring in Idaho & Wyoming, and
+         - Colorado River Compact cap excess: Colorado-system yield above Utah's
+           usable compact apportionment, which cannot be depleted in-state.
+    """
+    yields_raw = pd.read_excel(xlsx_path, sheet_name='Yeilds')
+    budget_raw = pd.read_excel(xlsx_path, sheet_name='Sheet1')
+
+    # Statewide annual yield (ac-ft -> TAF)
+    annual_yield = yields_raw.groupby('Year')['Value'].sum() / 1000.0
+
+    # Bear River out-of-state (Idaho + Wyoming) depletions (ac-ft -> TAF)
+    bear_mask = (
+        (budget_raw['Basin'] == 'Bear River')
+        & (budget_raw['State'].isin(BEAR_RIVER_OOS_STATES))
+        & (budget_raw['Variable'].str.contains('Depletions', na=False))
+    )
+    bear_oos = budget_raw[bear_mask].groupby('Year')['Value'].sum() / 1000.0
+    bear_oos = bear_oos.reindex(annual_yield.index).fillna(0.0)
+
+    # Colorado-system yield above Utah's compact cap is not usable in-state
+    co_yield = (
+        yields_raw[yields_raw['Basin'].isin(COLORADO_SYSTEM_BASINS)]
+        .groupby('Year')['Value'].sum() / 1000.0
+    )
+    cap_excess = (co_yield - UTAH_COLORADO_COMPACT_CAP_TAF).clip(lower=0.0)
+    cap_excess = cap_excess.reindex(annual_yield.index).fillna(0.0)
+
+    df_basin = pd.DataFrame({
+        'Year': annual_yield.index.astype(int),
+        'Natural_Flow_TAF': np.round(annual_yield.values, 2)
+    }).sort_values('Year').reset_index(drop=True)
+
+    oos_history = pd.DataFrame({
+        'Year': annual_yield.index.astype(int),
+        'Bear_River_OOS_Depletion_TAF': np.round(bear_oos.values, 2),
+        'Compact_Cap_Excess_TAF': np.round(cap_excess.values, 2),
+        'Total_OOS_Reduction_TAF': np.round((bear_oos + cap_excess).values, 2)
+    }).sort_values('Year').reset_index(drop=True)
+
+    print("=" * 80)
+    print("STEP 0: LOADED STATEWIDE WATER BUDGET DATA")
+    print("=" * 80)
+    print(f"Workbook                     : {xlsx_path}")
+    print(f"Period of Record             : {df_basin['Year'].iloc[0]} - {df_basin['Year'].iloc[-1]} ({len(df_basin)} years)")
+    print(f"Mean Statewide Yield         : {df_basin['Natural_Flow_TAF'].mean():,.1f} TAF")
+    print(f"Mean Bear River OOS Depl.    : {oos_history['Bear_River_OOS_Depletion_TAF'].mean():,.1f} TAF")
+    print(f"Mean Compact Cap Excess      : {oos_history['Compact_Cap_Excess_TAF'].mean():,.1f} TAF")
+    net_sut = df_basin['Natural_Flow_TAF'] - oos_history['Total_OOS_Reduction_TAF']
+    print(f"Mean Net Supply to Utah (S_UT): {net_sut.mean():,.1f} TAF\n")
+
+    return df_basin, oos_history
 
 
 # ==============================================================================
@@ -155,7 +222,7 @@ def plot_time_series_trend(df: pd.DataFrame, ts_stats: dict, save_path: str = "f
     ax.text(0.02, 0.96, stats_box, transform=ax.transAxes, fontsize=9.5,
             verticalalignment='top', bbox=dict(boxstyle='round,pad=0.5', facecolor='#f8f9fa', edgecolor='#adb5bd'))
 
-    ax.set_title("Step 1: Historical Basin Flow Time Series & Linear Trend Attempt", fontsize=13, fontweight='bold', pad=12)
+    ax.set_title("Historical Basin Flow Time Series & Linear Trend Attempt", fontsize=13, fontweight='bold', pad=12)
     ax.set_xlabel("Water Year", fontsize=11, fontweight='bold')
     ax.set_ylabel("Annual Natural Flow (TAF)", fontsize=11, fontweight='bold')
     ax.yaxis.set_major_formatter(ticker.StrMethodFormatter('{x:,.0f}'))
@@ -188,7 +255,7 @@ def fit_distributions_and_basin_params(df: pd.DataFrame, ts_stats: dict) -> dict
     norm_ll = np.sum(stats.norm.logpdf(y, loc=norm_mu, scale=norm_sigma))
     norm_aic = 2 * 2 - 2 * norm_ll
     norm_bic = 2 * np.log(n) - 2 * norm_ll
-    ks_norm_stat, ks_norm_p = stats.kstest(y, 'norm', args=(norm_mu, norm_sigma))
+    ks_norm_stat, ks_norm_p = stats.kstest(y, stats.norm(loc=norm_mu, scale=norm_sigma).cdf)
 
     # 2. Log-Normal Distribution Fit (MLE via log-transformed data)
     log_y = np.log(y)
@@ -198,7 +265,7 @@ def fit_distributions_and_basin_params(df: pd.DataFrame, ts_stats: dict) -> dict
     lnorm_ll = np.sum(stats.lognorm.logpdf(y, s=sigma_log, loc=0, scale=np.exp(mu_log)))
     lnorm_aic = 2 * 2 - 2 * lnorm_ll
     lnorm_bic = 2 * np.log(n) - 2 * lnorm_ll
-    ks_lnorm_stat, ks_lnorm_p = stats.kstest(y, 'lognorm', args=(sigma_log, 0, np.exp(mu_log)))
+    ks_lnorm_stat, ks_lnorm_p = stats.kstest(y, stats.lognorm(s=sigma_log, loc=0, scale=np.exp(mu_log)).cdf)
 
     # 3. Basin-Level Stochastic Parameters (Log-Space AR(1) Calibration)
     lag1_log = pd.Series(log_y).autocorr(lag=1)
@@ -308,7 +375,7 @@ def plot_distribution_comparison(df: pd.DataFrame, params: dict, save_path: str 
     ax2.xaxis.set_major_formatter(ticker.StrMethodFormatter('{x:,.0f}'))
     ax2.legend(loc='lower right', fontsize=9)
 
-    fig.suptitle("Step 2: Normal vs. Log-Normal Distributional Fit for Basin Flows", fontsize=13.5, fontweight='bold', y=1.02)
+    fig.suptitle("Normal vs. Log-Normal Distributional Fit for Basin Flows", fontsize=13.5, fontweight='bold', y=1.02)
     plt.tight_layout()
     plt.savefig(save_path, bbox_inches='tight')
     plt.close(fig)
@@ -374,6 +441,58 @@ def build_out_of_state_depletions_table(start_proj_year: int = 2026, horizon_yea
     return depletion_df
 
 
+def build_depletions_table_from_history(
+    df_basin: pd.DataFrame,
+    oos_history: pd.DataFrame,
+    start_proj_year: int,
+    horizon_years: int = 10
+) -> pd.DataFrame:
+    """
+    Builds the out-of-state depletion schedule from observed history instead of
+    synthetic assumptions. Historical years are classified by statewide yield
+    quartiles (Dry <= P25, Wet >= P75, else Median), and the regime-conditional
+    mean of (Bear River OOS depletions + Colorado Compact cap excess) is applied
+    across the projection horizon. This conditioning matters because compact cap
+    excess is strongly hydrology-dependent (large in wet years, near zero in dry).
+    """
+    print("=" * 80)
+    print("STEP 3: OUT-OF-STATE DEPLETIONS FROM OBSERVED WATER BUDGET HISTORY")
+    print("=" * 80)
+
+    merged = df_basin.merge(oos_history, on='Year')
+    flow = merged['Natural_Flow_TAF']
+    oos = merged['Total_OOS_Reduction_TAF']
+
+    q25, q75 = flow.quantile([0.25, 0.75])
+    d_dry = oos[flow <= q25].mean()
+    d_wet = oos[flow >= q75].mean()
+    d_med = oos[(flow > q25) & (flow < q75)].mean()
+
+    years = np.arange(start_proj_year, start_proj_year + horizon_years)
+    depletion_df = pd.DataFrame({
+        'Year': years,
+        'Bear_River_OOS_Depletion_TAF': np.round(np.full(horizon_years, merged['Bear_River_OOS_Depletion_TAF'].mean()), 2),
+        'Compact_Cap_Excess_Median_TAF': np.round(np.full(horizon_years, d_med - merged['Bear_River_OOS_Depletion_TAF'].mean()), 2),
+        'Net_Depletion_Dry_TAF': np.round(np.full(horizon_years, d_dry), 2),
+        'Net_Depletion_Median_TAF': np.round(np.full(horizon_years, d_med), 2),
+        'Net_Depletion_Wet_TAF': np.round(np.full(horizon_years, d_wet), 2)
+    })
+
+    print("Regime-Conditional Out-of-State Supply Reductions (Historical Means, TAF):")
+    print(f"  • Dry years (Yield <= P25 = {q25:,.0f} TAF)   : {d_dry:,.1f} TAF")
+    print(f"  • Median years (P25 < Yield < P75)         : {d_med:,.1f} TAF")
+    print(f"  • Wet years (Yield >= P75 = {q75:,.0f} TAF)   : {d_wet:,.1f} TAF")
+    print("-" * 80)
+    print(f"Table 3: {horizon_years}-Year Projected Out-of-State Depletion Schedule (TAF):")
+    print(depletion_df[['Year', 'Net_Depletion_Dry_TAF', 'Net_Depletion_Median_TAF', 'Net_Depletion_Wet_TAF']].to_string(index=False))
+    print()
+
+    depletion_df.to_csv("out_of_state_depletions_table.csv", index=False)
+    print("[Saved Table] out_of_state_depletions_table.csv\n")
+
+    return depletion_df
+
+
 # ==============================================================================
 # STEP 4: STOCHASTIC PROJECTION (PRE-DEPLETION VS. POST-DEPLETION)
 # ==============================================================================
@@ -399,7 +518,7 @@ def run_stochastic_projection(
     if not np.array_equal(depletion_df['Year'].values, expected_years):
         raise ValueError("Depletion years must be consecutive and start after the last historical year.")
 
-    print(f"STEP 4: {horizon}-YEAR PROJECTIONS (PRE-DEPLETION VS. POST-DEPLETION REGIMES)")
+    print(f"{horizon}-YEAR PROJECTIONS (PRE-DEPLETION VS. POST-DEPLETION REGIMES)")
     print("=" * 80)
 
     np.random.seed(seed)
@@ -483,6 +602,23 @@ def run_5yr_stochastic_projection(
     )
 
 
+def run_2050_stochastic_projection(
+    df: pd.DataFrame,
+    params: dict,
+    depletion_df: pd.DataFrame,
+    n_sims: int = 10000,
+    seed: int = 101
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Run a projection ending in 2050 and save its 2050-named CSV."""
+    terminal_year = int(depletion_df['Year'].iloc[-1])
+    if terminal_year != 2050:
+        raise ValueError("The 2050 projection schedule must end in 2050.")
+    return run_stochastic_projection(
+        df, params, depletion_df, n_sims=n_sims, seed=seed,
+        save_path="projection_summary_through_2050.csv"
+    )
+
+
 def plot_pre_and_post_depletion_projections(
     df: pd.DataFrame,
     pre_summary: pd.DataFrame,
@@ -556,7 +692,7 @@ def plot_pre_and_post_depletion_projections(
         ax.legend(loc='upper left', fontsize=8.3, frameon=True)
 
     ax1.set_ylabel("Annual Basin Volume (TAF)", fontsize=11, fontweight='bold')
-    fig.suptitle(f"Step 4: {len(pre_summary)}-Year Hydrologic Projections — Pre-Depletion vs. Post-Depletion Regimes",
+    fig.suptitle(f"{len(pre_summary)}-Year Hydrologic Projections — Pre-Depletion vs. Post-Depletion Regimes",
                  fontsize=13.5, fontweight='bold', y=1.02)
 
     plt.tight_layout()
@@ -569,8 +705,12 @@ def plot_pre_and_post_depletion_projections(
 # MAIN EXECUTION PIPELINE
 # ==============================================================================
 def main():
-    # 0. Load or generate historical basin data
-    df_basin = generate_synthetic_basin_data(start_year=1975, end_year=2025, seed=42)
+    # 0. Load real statewide water budget data; fall back to synthetic if missing
+    try:
+        df_basin, oos_history = load_utah_water_budget_data("Water Budget.xlsx")
+    except FileNotFoundError:
+        print("[Warning] 'Water Budget.xlsx' not found - falling back to synthetic data.\n")
+        df_basin, oos_history = generate_synthetic_basin_data(start_year=1975, end_year=2025, seed=42), None
 
     # 1. Fit OLS linear trend, pull statistical diagnostics, and compute Lag-1 autocorrelation
     ts_stats = analyze_time_series_trend(df_basin)
@@ -580,17 +720,43 @@ def main():
     basin_params = fit_distributions_and_basin_params(df_basin, ts_stats)
     plot_distribution_comparison(df_basin, basin_params, save_path="fig2_normal_vs_lognormal.png")
 
-    # 3. Build Out-of-State Depletions schedule and accounting tables
-    depletion_df = build_out_of_state_depletions_table(
-        start_proj_year=int(df_basin['Year'].iloc[-1]) + 1, horizon_years=10
-    )
+    # 3. Build Out-of-State Depletions schedule (data-driven when workbook is available)
+    start_proj_year = int(df_basin['Year'].iloc[-1]) + 1
+    if oos_history is not None:
+        depletion_df = build_depletions_table_from_history(
+            df_basin, oos_history, start_proj_year=start_proj_year, horizon_years=10
+        )
+    else:
+        depletion_df = build_out_of_state_depletions_table(
+            start_proj_year=start_proj_year, horizon_years=10
+        )
 
-    # 4. Run 10-year stochastic projections & plot Pre- vs. Post-Depletion regions
+    # 4. Run the existing 10-year stochastic projections
     pre_proj, post_proj = run_stochastic_projection(
         df_basin, basin_params, depletion_df, n_sims=10000, seed=101
     )
     plot_pre_and_post_depletion_projections(
         df_basin, pre_proj, post_proj, save_path="fig3_pre_vs_post_depletions_10yr.png"
+    )
+
+    # 5. Extend the projection schedule through 2050
+    horizon_2050 = 2050 - int(df_basin['Year'].iloc[-1])
+    if oos_history is not None:
+        depletion_2050 = build_depletions_table_from_history(
+            df_basin, oos_history, start_proj_year=start_proj_year,
+            horizon_years=horizon_2050
+        )
+    else:
+        depletion_2050 = build_out_of_state_depletions_table(
+            start_proj_year=start_proj_year, horizon_years=horizon_2050
+        )
+
+    pre_2050, post_2050 = run_2050_stochastic_projection(
+        df_basin, basin_params, depletion_2050, n_sims=10000, seed=101
+    )
+    plot_pre_and_post_depletion_projections(
+        df_basin, pre_2050, post_2050,
+        save_path="fig3_pre_vs_post_depletions_through_2050.png"
     )
 
     print("\nPipeline execution complete. All plots and CSV tables generated successfully.")
