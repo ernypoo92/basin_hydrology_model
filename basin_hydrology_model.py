@@ -1,13 +1,9 @@
 """
 Basin-Level Hydrologic Stochastic Modeling & Depletion Projection Pipeline
 ===========================================================================
-This progressive modeling script demonstrates how to analyze historical basin water
-supply/flow time series, test trend assumptions, compare distributional fits,
-calibrate basin-level stochastic parameters, account for out-of-state depletions,
-and generate probabilistic projections through 2050 (Dry, Median, Wet regimes).
+This shows the basin-level hydrologic modeling and depletion projection workflow and progression.
 
-Author: Hydrologic Modeling Pipeline
-Usage: Run directly in VS Code or terminal (`python basin_hydrology_model.py`).
+Author: Aaron Jones.
 Dependencies: numpy, pandas, scipy, matplotlib, openpyxl (for Water Budget.xlsx)
 """
 
@@ -29,7 +25,7 @@ BEAR_RIVER_OOS_STATES = ['Idaho', 'Wyoming']
 
 
 # ==============================================================================
-# STEP 0: SYNTHETIC HISTORICAL BASIN DATA GENERATION (REPLACE WITH REAL DATA)
+# STEP -1: SYNTHETIC HISTORICAL BASIN DATA GENERATION (REPLACE WITH REAL DATA)
 # ==============================================================================
 def generate_synthetic_basin_data(start_year: int = 1975, end_year: int = 2025, seed: int = 42) -> pd.DataFrame:
     """
@@ -63,7 +59,7 @@ def generate_synthetic_basin_data(start_year: int = 1975, end_year: int = 2025, 
 
 
 # ==============================================================================
-# STEP 0 (REAL DATA): LOAD STATEWIDE WATER BUDGET WORKBOOK
+# STEP 0 : LOAD STATEWIDE WATER BUDGET WORKBOOK
 # ==============================================================================
 def load_utah_water_budget_data(xlsx_path: str = "Water Budget.xlsx") -> tuple[pd.DataFrame, pd.DataFrame]:
     """
@@ -189,10 +185,6 @@ def analyze_time_series_trend(df: pd.DataFrame) -> dict:
 
 
 def plot_time_series_trend(df: pd.DataFrame, ts_stats: dict, save_path: str = "fig1_time_series_trend.png"):
-    """
-    Generates Figure 1: Pure time series view showing observed flows, OLS linear trend,
-    95% confidence band around the regression line, and mean baseline.
-    """
     x = df['Year'].values
     y = df['Natural_Flow_TAF'].values
     trend = ts_stats['trend_line']
@@ -327,10 +319,6 @@ def fit_distributions_and_basin_params(df: pd.DataFrame, ts_stats: dict) -> dict
 
 
 def plot_distribution_comparison(df: pd.DataFrame, params: dict, save_path: str = "fig2_normal_vs_lognormal.png"):
-    """
-    Generates Figure 2: Side-by-side comparison of Normal vs. Log-Normal PDF overlaid
-    on the empirical histogram, plus an Empirical CDF comparison.
-    """
     y = df['Natural_Flow_TAF'].values
     x_grid = np.linspace(max(10, y.min() * 0.65), y.max() * 1.15, 400)
 
@@ -387,7 +375,7 @@ def plot_distribution_comparison(df: pd.DataFrame, params: dict, save_path: str 
 # ==============================================================================
 def build_out_of_state_depletions_table(start_proj_year: int = 2026, horizon_years: int = 10) -> pd.DataFrame:
     """
-    Constructs an out-of-state depletion schedule accounting for:
+    Constructs an "out-of-state" depletion schedule accounting for:
       1. Upstream Compact / Interstate Delivery Obligations (Fixed base + annual escalation)
       2. Out-of-State Transbasin Diversions (Municipal & Agricultural exports)
       3. Return Flow Credits (Fraction returning to mainstem before state line)
@@ -440,7 +428,9 @@ def build_out_of_state_depletions_table(start_proj_year: int = 2026, horizon_yea
 
     return depletion_df
 
-
+# ==========================================================================================
+# STEP 3.5: OUT-OF-STATE DEPLETIONS SCHEDULE USING HISTORICAL DATA(No Synthetic Assumptions)
+# ==========================================================================================
 def build_depletions_table_from_history(
     df_basin: pd.DataFrame,
     oos_history: pd.DataFrame,
